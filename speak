@@ -12,10 +12,12 @@ nothing is copied or saved separately.
   speak 3            read reply #3 from that list (1 = newest)
   speak stop         stop talking
   speak -            read text from stdin
-  speak voices       list a few good voices
+  speak voice        show the default voice
+  speak voice list   list the installed voices (* = default)
+  speak voice set X  make X the default voice (saved in ~/.config/cc-tts/config.json)
 
 Options:
-  --voice NAME       e.g. af_heart, af_bella, am_michael, bf_emma, bm_george
+  --voice NAME       use this voice for this reading only
   --speed X          e.g. 1.15
   --cpu / --gpu      run the voice model on the CPU / the GPU (default: CC_TTS_DEVICE, else
                      the GPU if this install has CUDA, else the CPU)
@@ -42,6 +44,8 @@ from pathlib import Path
 BASE = Path(os.environ.get("CC_TTS_DIR", Path.home() / ".cache" / "cc-tts"))
 PROJECTS = Path.home() / ".claude" / "projects"
 PIDFILE = BASE / "speak.pid"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "cc-tts" / "config.json"
+DEFAULT_VOICE = "af_heart"
 LOGFILE = BASE / "speak.log"
 RATE = 24000
 TUNNEL_PORT = os.environ.get("CC_TTS_TUNNEL_PORT", "24713")
@@ -53,6 +57,65 @@ VOICES = {
     "bf_emma": "UK female",
     "bm_george": "UK male",
 }
+
+
+# ---------------------------------------------------------------- voices / config
+def load_config():
+    try:
+        return json.loads(CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    tmp.rename(CONFIG)
+
+
+def default_voice():
+    """Saved default (`speak voice set`), else CC_TTS_VOICE, else af_heart."""
+    return load_config().get("voice") or os.environ.get("CC_TTS_VOICE") or DEFAULT_VOICE
+
+
+def installed_voices():
+    """Voices whose files are in the local model cache, i.e. usable offline."""
+    hub = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
+    found = {f.stem for f in hub.glob("models--hexgrad--Kokoro-82M/snapshots/*/voices/*.pt")}
+    return sorted(found) or sorted(VOICES)
+
+
+def describe_voice(name):
+    if name in VOICES:
+        return VOICES[name].replace(" (default)", "")
+    accent = {"a": "US", "b": "UK"}.get(name[:1], "other language")
+    gender = {"f": "female", "m": "male"}.get(name[1:2], "")
+    return f"{accent} {gender}".strip()
+
+
+def cmd_voice(args):
+    sub = args[0] if args else ""
+    current = default_voice()
+    if sub == "":
+        print(f"Default voice: {current} ({describe_voice(current)}).  "
+              f"`speak voice list` to see all, `speak voice set NAME` to change.")
+    elif sub == "list":
+        for v in installed_voices():
+            print(f"  {'*' if v == current else ' '} {v:<11} {describe_voice(v)}")
+        print("\n* = default.  `speak voice set NAME` to change it, `--voice NAME` for one reading.")
+    elif sub == "set":
+        if len(args) < 2:
+            sys.exit("Usage: speak voice set NAME   (see `speak voice list`)")
+        name = args[1]
+        if name not in installed_voices():
+            sys.exit(f"Unknown voice {name!r}. Installed: {', '.join(installed_voices())}")
+        cfg = load_config()
+        cfg["voice"] = name
+        save_config(cfg)
+        print(f"Default voice is now {name} ({describe_voice(name)}).")
+    else:
+        sys.exit("Usage: speak voice | speak voice list | speak voice set NAME")
 
 
 # ---------------------------------------------------------------- text cleanup
@@ -367,7 +430,9 @@ def main():
         else:
             pos.append(a)
 
-    voice = opts.get("--voice") or os.environ.get("CC_TTS_VOICE", "af_heart")
+    voice = opts.get("--voice") or default_voice()
+    if opts.get("--voice") and voice not in installed_voices():
+        sys.exit(f"Unknown voice {voice!r}. Installed: {', '.join(installed_voices())}")
     speed = float(opts.get("--speed") or os.environ.get("CC_TTS_SPEED", "1.0"))
     mode = "local" if "--local" in flags else "remote" if "--remote" in flags else \
         os.environ.get("CC_TTS_OUTPUT", "auto")
@@ -386,10 +451,8 @@ def main():
     if what == "doctor":
         doctor()
         return
-    if what == "voices":
-        for k, v in VOICES.items():
-            print(f"  {k:<11} {v}")
-        print("\nTry one:  echo 'Hello there' | speak - --voice bm_george")
+    if what == "voice":
+        cmd_voice(pos[1:])
         return
 
     # Child process: actually speak.

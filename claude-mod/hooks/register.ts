@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-// /speak [list | N | stop | --full | --local | --remote | --voice X ...]
+// /speak [list | N | stop | voice [list | set NAME] | --full | --local | --remote | --voice X ...]
 // /speak-full [N ...]  = /speak --full
 // Runs the `speak` CLI (installed by install.sh). The answer is shown to the
 // person only: it starts no agent turn and never enters the model's context.
@@ -27,7 +27,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'speak',
-      description: 'Read this agent\'s latest reply aloud (args: list, N, stop, --full, --local, --remote)',
+      description: 'Read this agent\'s latest reply aloud (args: list, N, stop, voice list, voice set NAME, --full)',
       isTerminalOnly: true,
     })
     await $.command.register({

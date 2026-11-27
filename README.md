@@ -31,7 +31,10 @@ Inside any Claude Code session:
 | `/speak list --max 15` | Only the newest 15 (#15 to #1) |
 | `/speak 3` | Read the 3rd newest reply (`/speak-full 3` for that whole turn) |
 | `/speak stop` | Stop talking |
-| `/speak --voice bm_george` | Use another voice for this reading (`speak voices` lists them) |
+| `/speak voice list` | List the installed voices (`*` = your default) |
+| `/speak voice set bm_george` | Make `bm_george` your default voice (saved in `~/.config/cc-tts/config.json`) |
+| `/speak voice` | Show your default voice |
+| `/speak --voice bm_george` | Use another voice for this reading only |
 | `/speak --cpu` / `--gpu` | Run the voice model on the CPU / GPU for this reading |
 | `/speak --local` / `--remote` | Play on this machine / on your SSH client (see [Over SSH](#over-ssh)) |
 
@@ -89,13 +92,14 @@ Set these in `~/.bashrc` (or wherever your shell environment comes from):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CC_TTS_VOICE` | `af_heart` | Voice: `af_heart`, `af_bella`, `am_michael`, `am_fenrir`, `bf_emma`, `bm_george` (`speak voices`) |
+| `CC_TTS_VOICE` | `af_heart` | Default voice if none was saved with `speak voice set` (that one wins) |
 | `CC_TTS_SPEED` | `1.0` | Speaking speed, e.g. `1.15` |
 | `CC_TTS_DEVICE` | `auto` | `auto` (GPU if the install has CUDA, else CPU), `cpu` or `cuda` |
 | `CC_TTS_OUTPUT` | `auto` | `auto` (SSH client if the tunnel is up, else this machine), `local` or `remote` |
 | `CC_TTS_TUNNEL_PORT` | `24713` | Port of the SSH audio tunnel |
 
-Try a voice: `echo "Hello there" | speak - --voice bm_george`.
+The default voice is easiest to change with `/speak voice set NAME`. Try one first:
+`echo "Hello there" | speak - --voice bm_george`.
 
 ## Performance
 
