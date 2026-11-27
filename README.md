@@ -8,26 +8,22 @@ Read Claude Code replies aloud **on demand**, with a **local** voice. Offline, p
   [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model. After a one-time model
   download it runs fully offline, so it's fine for company code and private data.
 
-  | | Disk space | Starts talking after | Load on your computer while reading |
-  |---|---|---|---|
-  | CPU install (default) | ~1.1 GB | ~5 s | **~5 CPU cores busy** until the whole reply is generated |
-  | GPU install (`--gpu`, NVIDIA) | ~6 GB | ~5 s | **CPU almost idle**; ~1 GB of GPU memory, freed afterwards |
+  | | Disk space | Starts talking after | Generates speech | Load on your computer while reading |
+  |---|---|---|---|---|
+  | CPU install (default) | ~1.1 GB | ~5 s | ~4× faster than spoken* | **~5 CPU cores busy** until the whole reply is generated |
+  | GPU install (`--gpu`) | ~6 GB | ~5 s | ~50× faster than spoken* | **CPU almost idle**; ~1 GB of GPU memory, freed afterwards |
 
-  Both start talking equally fast, because most of those 5 s is loading the model. The difference is
-  what happens next: the GPU generates speech ~50× faster than it's spoken, the CPU ~4× (on 16
-  threads). **Pick `--gpu` if you have an NVIDIA card**: readings then cost your CPU almost nothing
-  (nice while builds or tests run), and there's no risk of pauses between sentences, which can
-  happen in CPU mode on a weaker processor that can't keep ahead of the voice. On a strong CPU with
-  cores to spare, the CPU install sounds the same and saves ~5 GB. Details in [Performance](#performance).
-- **Six voices, switch anytime.** US and UK, female and male. `/speak voice list` shows them,
+  \*On the tested hardware (16-thread CPU, RTX 3070). Choose `--gpu` only if you have an NVIDIA
+  card. More details in [Performance](#performance).
+- **Six voices.** US and UK, female and male. `/speak voice list` shows them,
   `/speak voice set bm_george` changes your default, `--voice` picks one for a single reading.
   The speaking speed works the same way: `/speak voice speed set 1.2`.
 - **Doesn't disturb the agent.** `/speak` runs without starting an agent turn, and its output never
   enters the agent's context.
 - **Per agent.** `/speak` reads exactly the agent you typed it in, even when several agents work in
   the same folder.
-- **Over SSH.** Working on a remote machine? The audio can come out of the computer you're sitting at,
-  through your existing SSH connection.
+- **Over SSH (experimental).** Working on a remote machine? The audio can come out of the computer
+  you're sitting at, through your existing SSH connection.
 
 > **Status: a personal tool, shared as is.** Linux only. Tested with Claude Code 2.1.332 on Ubuntu.
 > It relies on two things Claude Code could change without notice: the layout of its transcript
@@ -107,18 +103,34 @@ from GitHub instead of from your clone, at the Claude Code prompt:
 
 ## Configuration
 
-Set these in `~/.bashrc` (or wherever your shell environment comes from):
+Change the settings from inside Claude Code. They are saved in `~/.config/cc-tts/config.json` and
+apply to every session right away, no restart needed:
+
+| Setting | Show | Change | Options | Default |
+|---|---|---|---|---|
+| Voice | `/speak voice get` | `/speak voice set bm_george` | `/speak voice list` | `af_heart` |
+| Speed | `/speak voice speed get` | `/speak voice speed set 1.2` | 0.5 to 2.0 (1.0 = normal) | `1.0` |
+| Output | `/speak output get` | `/speak output set local` | `auto`, `local`, `remote` (`/speak output list`) | `auto` |
+
+To change something for **one reading only**, add a flag: `--voice NAME`, `--speed X`,
+`--local` / `--remote`, `--cpu` / `--gpu`. For example `/speak --voice am_michael --speed 1.3`.
+Try a voice before choosing it: `/speak --voice bm_george`.
+
+What wins when several are set: a flag on the command, then the saved setting, then the
+environment variable below, then the built-in default.
+
+### Environment variables
+
+Mostly for scripts or a shell setup; the saved settings above are usually easier. Put them in
+`~/.bashrc` (or wherever your shell environment comes from) and restart Claude Code.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CC_TTS_VOICE` | `af_heart` | Default voice if none was saved with `speak voice set` (that one wins) |
-| `CC_TTS_SPEED` | `1.0` | Default speed if none was saved with `speak voice speed set` (that one wins) |
-| `CC_TTS_DEVICE` | `auto` | `auto` (GPU if the install has CUDA, else CPU), `cpu` or `cuda` |
-| `CC_TTS_OUTPUT` | `auto` | Default output if none was saved with `speak output set` (that one wins) |
-| `CC_TTS_TUNNEL_PORT` | `24713` | Port of the SSH audio tunnel |
-
-The default voice is easiest to change with `/speak voice set NAME`. Try one first:
-`echo "Hello there" | speak - --voice bm_george`.
+| `CC_TTS_DEVICE` | `auto` | Where the voice model runs: `auto` (GPU if the install has CUDA, else CPU), `cpu` or `cuda`. No `/speak` command for this; use `--cpu` / `--gpu` per reading |
+| `CC_TTS_TUNNEL_PORT` | `24713` | Port of the SSH audio tunnel (must match `RemoteForward` in your SSH config) |
+| `CC_TTS_VOICE` | `af_heart` | Voice, if none is saved with `/speak voice set` |
+| `CC_TTS_SPEED` | `1.0` | Speed, if none is saved with `/speak voice speed set` |
+| `CC_TTS_OUTPUT` | `auto` | Output, if none is saved with `/speak output set` |
 
 ## Performance
 
@@ -132,10 +144,16 @@ Measured with an RTX 3070 / 16-thread CPU, for a reply with 48 s of speech:
 | GPU | 4.9 s | 6.3 s | 9.5 CPU-seconds (~1.5 cores, mostly startup) |
 | CPU | 4.7 s | 16.4 s | 95 CPU-seconds (~5.5 cores) |
 
-About 4.3 s of that is loading PyTorch and the model, the same for both. Text is split at sentence
-ends, so the first sentence plays while the rest is generated. On this 16-thread CPU, generation
-stays well ahead of the voice (~4× faster than speech); a CPU with far fewer cores may fall behind
-and leave pauses between sentences, which the GPU avoids.
+About 4.3 s of that is loading PyTorch and the model, the same for both, which is why both start
+talking equally fast. Text is split at sentence ends, so the first sentence plays while the rest is
+generated.
+
+**CPU or GPU?** The difference is what happens after the first sentence: the GPU generates speech
+~50× faster than it's spoken, the CPU ~4× (on this 16-thread CPU). With an NVIDIA card, `--gpu` is
+the better choice: readings cost your CPU almost nothing (nice while builds or tests run), and there's
+no risk of pauses between sentences, which can happen in CPU mode on a processor with far fewer
+cores that can't keep ahead of the voice. On a strong CPU with cores to spare, the CPU install sounds
+the same and saves ~5 GB.
 
 ## Over SSH
 
