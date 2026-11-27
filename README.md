@@ -8,12 +8,17 @@ Read Claude Code replies aloud **on demand**, with a **local** voice. Offline, p
   [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model. After a one-time model
   download it runs fully offline, so it's fine for company code and private data.
 
-  | | Disk space | Starts talking after | Needs |
+  | | Disk space | Starts talking after | Load on your computer while reading |
   |---|---|---|---|
-  | CPU install (default) | ~1.1 GB | ~5 s | any Linux machine |
-  | GPU install (`--gpu`) | ~6 GB | ~5 s | an NVIDIA GPU, ~1 GB of its memory while reading |
+  | CPU install (default) | ~1.1 GB | ~5 s | **~5 CPU cores busy** until the whole reply is generated |
+  | GPU install (`--gpu`, NVIDIA) | ~6 GB | ~5 s | **CPU almost idle**; ~1 GB of GPU memory, freed afterwards |
 
-  Both keep well ahead of the voice once it's talking; see [Performance](#performance) for details.
+  Both start talking equally fast, because most of those 5 s is loading the model. The difference is
+  what happens next: the GPU generates speech ~50× faster than it's spoken, the CPU ~4× (on 16
+  threads). **Pick `--gpu` if you have an NVIDIA card**: readings then cost your CPU almost nothing
+  (nice while builds or tests run), and there's no risk of pauses between sentences, which can
+  happen in CPU mode on a weaker processor that can't keep ahead of the voice. On a strong CPU with
+  cores to spare, the CPU install sounds the same and saves ~5 GB. Details in [Performance](#performance).
 - **Six voices, switch anytime.** US and UK, female and male. `/speak voice list` shows them,
   `/speak voice set bm_george` changes your default, `--voice` picks one for a single reading.
   The speaking speed works the same way: `/speak voice speed set 1.2`.
@@ -122,13 +127,15 @@ stays loaded between readings, so GPU memory (about 1 GB while reading) is freed
 
 Measured with an RTX 3070 / 16-thread CPU, for a reply with 48 s of speech:
 
-| | First audio after | All audio generated after |
-|---|---|---|
-| GPU | 4.9 s | 6.3 s |
-| CPU | 4.7 s | 16.4 s |
+| | First audio after | All audio generated after | CPU work (avg cores busy) |
+|---|---|---|---|
+| GPU | 4.9 s | 6.3 s | 9.5 CPU-seconds (~1.5 cores, mostly startup) |
+| CPU | 4.7 s | 16.4 s | 95 CPU-seconds (~5.5 cores) |
 
-About 4.3 s of that is loading PyTorch and the model. Text is split at sentence ends, so the first
-sentence plays while the rest is generated; on the CPU generation still stays well ahead of the voice.
+About 4.3 s of that is loading PyTorch and the model, the same for both. Text is split at sentence
+ends, so the first sentence plays while the rest is generated. On this 16-thread CPU, generation
+stays well ahead of the voice (~4× faster than speech); a CPU with far fewer cores may fall behind
+and leave pauses between sentences, which the GPU avoids.
 
 ## Over SSH
 
