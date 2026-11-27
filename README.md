@@ -33,10 +33,12 @@ Inside any Claude Code session:
 | `/speak stop` | Stop talking |
 | `/speak voice list` | List the installed voices (`*` = your default) |
 | `/speak voice set bm_george` | Make `bm_george` your default voice (saved in `~/.config/cc-tts/config.json`) |
-| `/speak voice` | Show your default voice |
+| `/speak voice get` | Show your default voice (plain `/speak voice` does the same) |
 | `/speak --voice bm_george` | Use another voice for this reading only |
 | `/speak --cpu` / `--gpu` | Run the voice model on the CPU / GPU for this reading |
-| `/speak --local` / `--remote` | Play on this machine / on your SSH client (see [Over SSH](#over-ssh)) |
+| `/speak output get` | Show where audio plays by default, and where it would play right now |
+| `/speak output set local` | Default output: `auto` (SSH client while the tunnel is up, else this machine; the default), `local` (always this machine) or `remote` (always the SSH client, never this machine). `/speak output list` shows them |
+| `/speak --local` / `--remote` | Play on this machine / on your SSH client for this reading only (see [Over SSH](#over-ssh)) |
 
 It returns immediately and talks in the background; starting a new reading stops the previous one.
 Code blocks, links and markdown symbols are skipped.
@@ -95,7 +97,7 @@ Set these in `~/.bashrc` (or wherever your shell environment comes from):
 | `CC_TTS_VOICE` | `af_heart` | Default voice if none was saved with `speak voice set` (that one wins) |
 | `CC_TTS_SPEED` | `1.0` | Speaking speed, e.g. `1.15` |
 | `CC_TTS_DEVICE` | `auto` | `auto` (GPU if the install has CUDA, else CPU), `cpu` or `cuda` |
-| `CC_TTS_OUTPUT` | `auto` | `auto` (SSH client if the tunnel is up, else this machine), `local` or `remote` |
+| `CC_TTS_OUTPUT` | `auto` | Default output if none was saved with `speak output set` (that one wins) |
 | `CC_TTS_TUNNEL_PORT` | `24713` | Port of the SSH audio tunnel |
 
 The default voice is easiest to change with `/speak voice set NAME`. Try one first:
@@ -144,8 +146,8 @@ On the machine you're **sitting at** (the SSH client):
 
 `speak` uses the tunnel automatically whenever it's up. Things to know:
 - **Left connected from elsewhere?** If an SSH session from another computer is still open, the
-  tunnel is up and audio goes *there*. Close that session, or use `speak --local` /
-  `export CC_TTS_OUTPUT=local`. Every `speak` prints where the audio goes
+  tunnel is up and audio goes *there*. Close that session, or run `/speak output set local`
+  (and `/speak output set auto` when you leave), or use `--local` for a single reading. Every `speak` prints where the audio goes
   (`-> this PC's speakers` or `-> your SSH client`).
 - **"remote port forwarding failed"** on a second SSH connection is harmless: the first connection
   already holds the tunnel.
