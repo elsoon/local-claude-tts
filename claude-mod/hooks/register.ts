@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-// /speak [list | N | stop | voice [get | list | set NAME] | output [get | list | set MODE] | --full | --local | --remote | --voice X ...]
+// /speak [list | N | stop | voice [get | list | set NAME | speed get | speed set X] | output [get | list | set MODE] | --full | --local | --remote | --voice X ...]
 // /speak-full [N ...]  = /speak --full
 // Runs the `speak` CLI (installed by install.sh). The answer is shown to the
 // person only: it starts no agent turn and never enters the model's context.

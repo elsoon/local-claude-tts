@@ -16,6 +16,7 @@ Read Claude Code replies aloud **on demand**, with a **local** voice. Offline, p
   Both keep well ahead of the voice once it's talking; see [Performance](#performance) for details.
 - **Six voices, switch anytime.** US and UK, female and male. `/speak voice list` shows them,
   `/speak voice set bm_george` changes your default, `--voice` picks one for a single reading.
+  The speaking speed works the same way: `/speak voice speed set 1.2`.
 - **Doesn't disturb the agent.** `/speak` runs without starting an agent turn, and its output never
   enters the agent's context.
 - **Per agent.** `/speak` reads exactly the agent you typed it in, even when several agents work in
@@ -43,7 +44,9 @@ Inside any Claude Code session:
 | `/speak voice list` | List the installed voices (`*` = your default) |
 | `/speak voice set bm_george` | Make `bm_george` your default voice (saved in `~/.config/cc-tts/config.json`) |
 | `/speak voice get` (or `/speak voice`) | Show your default voice |
-| `/speak --voice bm_george` | Use another voice for this reading only |
+| `/speak voice speed get` (or `/speak voice speed`) | Show your default speaking speed |
+| `/speak voice speed set 1.15` | Make 1.15 your default speed (0.5 to 2.0, 1.0 = normal) |
+| `/speak --voice bm_george` | Use another voice for this reading only (`--speed 1.3` likewise for speed) |
 | `/speak --cpu` / `--gpu` | Run the voice model on the CPU / GPU for this reading |
 | `/speak output get` (or `/speak output`) | Show where audio plays by default, and where it would play right now |
 | `/speak output set local` | Default output: `auto` (SSH client while the tunnel is up, else this machine; the default), `local` (always this machine) or `remote` (always the SSH client, never this machine). `/speak output list` shows them |
@@ -104,7 +107,7 @@ Set these in `~/.bashrc` (or wherever your shell environment comes from):
 | Variable | Default | Meaning |
 |---|---|---|
 | `CC_TTS_VOICE` | `af_heart` | Default voice if none was saved with `speak voice set` (that one wins) |
-| `CC_TTS_SPEED` | `1.0` | Speaking speed, e.g. `1.15` |
+| `CC_TTS_SPEED` | `1.0` | Default speed if none was saved with `speak voice speed set` (that one wins) |
 | `CC_TTS_DEVICE` | `auto` | `auto` (GPU if the install has CUDA, else CPU), `cpu` or `cuda` |
 | `CC_TTS_OUTPUT` | `auto` | Default output if none was saved with `speak output set` (that one wins) |
 | `CC_TTS_TUNNEL_PORT` | `24713` | Port of the SSH audio tunnel |
