@@ -1,0 +1,14 @@
+{
+  "name": "local-claude-tts",
+  "description": "On-demand, fully local text-to-speech for Claude Code replies (Kokoro voice, offline)",
+  "owner": {
+    "name": "elsoon"
+  },
+  "plugins": [
+    {
+      "name": "speak",
+      "source": "./claude-mod",
+      "description": "/speak reads a Claude Code reply aloud with a local Kokoro voice, on demand, without starting an agent turn"
+    }
+  ]
+}

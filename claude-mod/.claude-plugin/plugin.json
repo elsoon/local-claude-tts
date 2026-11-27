@@ -1,0 +1,9 @@
+{
+  "name": "speak",
+  "version": "0.2.0",
+  "description": "/speak reads this session's latest reply aloud with a local Kokoro voice, on demand, without starting an agent turn",
+  "author": { "name": "elsoon" },
+  "license": "MIT",
+  "homepage": "https://github.com/elsoon/local-claude-tts",
+  "repository": "https://github.com/elsoon/local-claude-tts"
+}

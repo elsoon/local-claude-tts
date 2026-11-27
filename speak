@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""speak - read a Claude Code reply aloud with a local Kokoro voice.
+
+Replies are read straight from Claude Code's own transcripts (~/.claude/projects/*/<session>.jsonl);
+nothing is copied or saved separately.
+
+  speak              read the latest reply from the agent in this directory
+  speak list         with --session: all replies of this conversation, oldest at the top,
+                     newest at the bottom as #1 (includes replies from before a compaction).
+                     Without --session (plain terminal): the 100 latest replies of all agents.
+  speak list --max N only the newest N of them
+  speak 3            read reply #3 from that list (1 = newest)
+  speak stop         stop talking
+  speak -            read text from stdin
+  speak voices       list a few good voices
+
+Options:
+  --voice NAME       e.g. af_heart, af_bella, am_michael, bf_emma, bm_george
+  --speed X          e.g. 1.15
+  --cpu / --gpu      run the voice model on the CPU / the GPU (default: CC_TTS_DEVICE, else
+                     the GPU if this install has CUDA, else the CPU)
+  --local / --remote force output to this PC / to your SSH client
+  --stdout           write raw audio (float32le, 24 kHz, mono) to stdout instead of playing
+  --full             read the whole turn: the agent's updates between steps, then the final
+                     reply (tool calls, commands, diffs and tool output are skipped)
+  --fg               stay in the foreground (default: returns at once, speaks in background)
+  --session ID       read the latest reply of exactly that Claude Code session
+                     (the /speak command passes it; never falls back to another agent)
+
+Env: CC_TTS_VOICE, CC_TTS_SPEED, CC_TTS_DEVICE (auto|cpu|cuda), CC_TTS_OUTPUT (auto|local|remote),
+     CC_TTS_TUNNEL_PORT (24713)
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BASE = Path(os.environ.get("CC_TTS_DIR", Path.home() / ".cache" / "cc-tts"))
+PROJECTS = Path.home() / ".claude" / "projects"
+PIDFILE = BASE / "speak.pid"
+LOGFILE = BASE / "speak.log"
+RATE = 24000
+TUNNEL_PORT = os.environ.get("CC_TTS_TUNNEL_PORT", "24713")
+VOICES = {
+    "af_heart": "US female, warm (default)",
+    "af_bella": "US female, expressive",
+    "am_michael": "US male",
+    "am_fenrir": "US male, deeper",
+    "bf_emma": "UK female",
+    "bm_george": "UK male",
+}
+
+
+# ---------------------------------------------------------------- text cleanup
+def clean(md: str) -> str:
+    t = md.replace("\r", "")
+    t = re.sub(r"```.*?(```|$)", "\n(code block skipped.)\n", t, flags=re.S)
+    t = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", t)          # images
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)           # links -> text
+    t = re.sub(r"https?://\S+", "link", t)
+    t = re.sub(r"`([^`]*)`", r"\1", t)                       # inline code
+    t = re.sub(r"^\s*\|?\s*:?-{2,}.*$", "", t, flags=re.M)   # table separators
+    t = re.sub(r"^\s*\|(.*?)\|?\s*$", lambda m: m.group(1).replace("|", ",") + ".", t, flags=re.M)  # table rows
+    t = re.sub(r"^\s{0,3}#{1,6}\s*", "", t, flags=re.M)      # headers
+    t = re.sub(r"^\s*>\s?", "", t, flags=re.M)               # quotes
+    t = re.sub(r"^\s*([-*+]|\d+[.)])\s+", "", t, flags=re.M)  # bullets
+    t = re.sub(r"(\*\*|__|\*|~~)", "", t)                    # emphasis
+    t = re.sub(r"(?<!\w)_(\S[^_]*)_(?!\w)", r"\1", t)
+    t = re.sub(r"[─━│┃┌┐└┘├┤┬┴┼═║╔╗╚╝]+", " ", t)
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r"\n\s*\n+", "\n", t)
+    return t.strip()
+
+
+# ---------------------------------------------------------------- transcripts
+def _ts(iso):
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0.0
+
+
+def read_replies(path):
+    """One record per turn in one transcript, oldest first.
+
+    A turn starts at a real user message (not a tool result). "text" is its final agent
+    message, "steps" every agent message of the turn in order, including the short progress
+    updates Claude Code shows between steps (thinking blocks stored with
+    thinkingDisplay == "updates"; other thinking is raw reasoning and is skipped).
+    Subagent (sidechain) entries are ignored.
+    """
+    out, cur = [], None
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if '"user"' not in line and '"assistant"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("isSidechain"):
+                    continue
+                kind = e.get("type")
+                content = (e.get("message") or {}).get("content")
+                blocks = [content] if isinstance(content, str) else (content or [])
+                if kind == "user":
+                    if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
+                        continue  # tool output, still the same turn
+                    if cur and cur["text"]:
+                        out.append(cur)
+                    cur = None
+                elif kind == "assistant":
+                    is_update = e.get("thinkingDisplay") == "updates"
+                    for b in blocks:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "text":
+                            piece, final = (b.get("text") or "").strip(), True
+                        elif b.get("type") == "thinking" and is_update:
+                            piece, final = (b.get("thinking") or "").strip(), False
+                        else:
+                            continue
+                        if not piece:
+                            continue
+                        if cur is None:
+                            cur = {"cwd": e.get("cwd") or "", "steps": [], "text": None,
+                                   "session_id": e.get("sessionId") or path.stem}
+                        cur["steps"].append(piece)
+                        if final:
+                            cur["text"] = piece
+                            cur["ts"] = _ts(e.get("timestamp"))
+                            cur["steps_upto_final"] = len(cur["steps"])
+    except OSError:
+        pass
+    if cur and cur["text"]:
+        out.append(cur)
+    for r in out:  # updates after the final reply belong to no reply: drop them
+        r["steps"] = r["steps"][:r.pop("steps_upto_final")]
+    return out
+
+
+def transcripts(limit=None):
+    """Top-level session transcripts, most recently changed first."""
+    files = []
+    for f in PROJECTS.glob("*/*.jsonl"):
+        try:
+            files.append((f.stat().st_mtime, f))
+        except OSError:
+            pass
+    files.sort(reverse=True)
+    return [f for _, f in files[:limit]]
+
+
+def session_replies(sid):
+    """All replies of one conversation, oldest first. Compaction keeps earlier messages in the
+    same transcript file, so this includes replies from before a compaction."""
+    if not sid or "/" in sid:
+        return []
+    for f in sorted(PROJECTS.glob(f"*/{sid}.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True):
+        replies = read_replies(f)
+        if replies:
+            return replies
+    return []
+
+
+def latest_of_session(sid):
+    replies = session_replies(sid)
+    return replies[-1] if replies else None
+
+
+def recent_replies(n=15, files=12):
+    """The newest n replies across the most recently active sessions, oldest first."""
+    recs = [r for f in transcripts(files) for r in read_replies(f)[-n:]]
+    recs.sort(key=lambda r: r["ts"])
+    return recs[-n:]
+
+
+def same_dir(a, b):
+    """a = the agent's directory, b = where you are now."""
+    a, b = os.path.realpath(a or "/nonexistent"), os.path.realpath(b)
+    return a == b or b.startswith(a + os.sep)  # here == agent dir, or a subfolder of it
+
+
+def latest_here():
+    here = os.getcwd()
+    best = None
+    for f in transcripts(30):
+        for r in read_replies(f)[::-1]:
+            if same_dir(r["cwd"], here):
+                if best is None or r["ts"] > best["ts"]:
+                    best = r
+                break
+    return best
+
+
+def short_dir(d):
+    d = d or "?"
+    home = str(Path.home())
+    return "~" + d[len(home):] if d.startswith(home) else d
+
+
+def _when(ts):
+    t = time.localtime(ts)
+    same_day = time.strftime("%Y%m%d", t) == time.strftime("%Y%m%d")
+    return time.strftime("%H:%M" if same_day else "%d.%m %H:%M", t)
+
+
+def cmd_list(recs, sid=None, limit=None):
+    """recs oldest first; shown oldest at the top, newest at the bottom numbered 1.
+    sid given: recs are this conversation's replies. Otherwise: recent replies of all agents,
+    with the agent's folder shown so you can tell them apart."""
+    if not recs:
+        print("No replies in this conversation yet." if sid else f"No agent replies found in {PROJECTS}.")
+        return
+    start = max(0, len(recs) - limit) if limit else 0
+    here = os.getcwd()
+    if start:
+        print(f"  ... {start} older replies hidden (list without --max to see all)")
+    for i, r in zip(range(len(recs) - start, 0, -1), recs[start:]):
+        first = " ".join(clean(r["text"]).split())[:72]
+        if sid:
+            print(f"{i:>3}  {_when(r['ts']):>11}  {first}")
+        else:
+            mark = "*" if same_dir(r["cwd"], here) else " "
+            print(f"{i:>3}{mark} {_when(r['ts']):>11}  {Path(r['cwd'] or '?').name[:18]:<18}  {first}")
+    if sid:
+        print(f"\n{len(recs)} replies in this conversation, newest at the bottom (#1).  "
+              f"`/speak N` reads one, `/speak-full N` the whole turn.")
+    else:
+        print("\nAll agents, newest at the bottom, folder shown per reply (* = this folder).   speak N  to read one.")
+
+
+# ---------------------------------------------------------------- audio routing
+def pulse_ok(server=None):
+    env = dict(os.environ)
+    if server:
+        env["PULSE_SERVER"] = server
+    try:
+        return subprocess.run(["pactl", "info"], env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=3).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def choose_output(mode):
+    """Returns (PULSE_SERVER or None, description) or raises SystemExit."""
+    tunnel = f"tcp:127.0.0.1:{TUNNEL_PORT}"
+    if mode == "remote":
+        if pulse_ok(tunnel):
+            return tunnel, "your SSH client"
+        sys.exit("Remote audio not reachable. Is the SSH connection open with the RemoteForward, "
+                 "and the TCP module loaded on your client? See README.")
+    if mode == "auto" and pulse_ok(tunnel):
+        return tunnel, "your SSH client"
+    return None, "this PC's speakers"
+
+
+# ---------------------------------------------------------------- stop / pid
+def stop_running(quiet=False):
+    try:
+        pid = int(PIDFILE.read_text())
+        os.killpg(pid, signal.SIGTERM)
+        if not quiet:
+            print("Stopped.")
+    except (OSError, ValueError, ProcessLookupError):
+        if not quiet:
+            print("Nothing is playing.")
+    PIDFILE.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- synthesis
+# Split at sentence ends (and line breaks) so the first sentence plays as soon as it is ready,
+# instead of waiting for a whole paragraph-sized chunk. Matters most on the CPU.
+SENTENCE_SPLIT = r"(?<=[.!?:;])\s+|\n+"
+
+
+def pick_device():
+    """'cpu' or 'cuda'. CC_TTS_DEVICE=auto (default) uses the GPU when this install has CUDA."""
+    import torch
+    want = os.environ.get("CC_TTS_DEVICE", "auto").lower()
+    has_cuda = torch.cuda.is_available()
+    if want in ("cuda", "gpu"):
+        if has_cuda:
+            return "cuda"
+        print("speak: GPU requested but CUDA is not available here, using the CPU.", file=sys.stderr)
+        return "cpu"
+    if want == "cpu":
+        return "cpu"
+    return "cuda" if has_cuda else "cpu"
+
+
+def synth_stream(text, voice, speed, sink):
+    """Generate speech sentence by sentence and write PCM into sink as soon as each is ready."""
+    os.environ.setdefault("HF_HUB_OFFLINE", "0" if os.environ.get("CC_TTS_ALLOW_DOWNLOAD") else "1")
+    import warnings
+    warnings.filterwarnings("ignore")
+    import numpy as np
+    from kokoro import KPipeline
+
+    pipe = KPipeline(lang_code=voice[0], repo_id="hexgrad/Kokoro-82M", device=pick_device())
+    for res in pipe(text, voice=voice, speed=speed, split_pattern=SENTENCE_SPLIT):
+        if res.audio is None:
+            continue
+        sink.write(res.audio.cpu().numpy().astype(np.float32).tobytes())
+        sink.flush()
+
+
+def speak_fg(text, voice, speed, server, to_stdout):
+    if to_stdout:
+        synth_stream(text, voice, speed, sys.stdout.buffer)
+        return
+    PIDFILE.write_text(str(os.getpid()))
+    env = dict(os.environ)
+    if server:
+        env["PULSE_SERVER"] = server
+    player = subprocess.Popen(["pacat", "--playback", "--format=float32le", f"--rate={RATE}",
+                               "--channels=1", "--client-name=claude-speak"],
+                              stdin=subprocess.PIPE, env=env)
+    try:
+        synth_stream(text, voice, speed, player.stdin)
+    except BrokenPipeError:
+        pass
+    finally:
+        try:
+            player.stdin.close()
+        except OSError:
+            pass
+        player.wait()
+        if PIDFILE.exists() and PIDFILE.read_text().strip() == str(os.getpid()):
+            PIDFILE.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- doctor
+def doctor():
+    ok = lambda b: "OK " if b else "-- "
+    print(ok(PROJECTS.exists()), f"{len(transcripts())} Claude Code transcripts in {PROJECTS}")
+    print(ok(pulse_ok()), "local audio (pactl info)")
+    print(ok(pulse_ok(f'tcp:127.0.0.1:{TUNNEL_PORT}')), f"SSH-client audio via tunnel port {TUNNEL_PORT}")
+    try:
+        import torch
+        build = f"CUDA {torch.version.cuda}" if torch.version.cuda else "CPU-only"
+        print(ok(True), "torch", torch.__version__, f"({build} build) | CUDA usable:",
+              torch.cuda.is_available(), "| voice model runs on:", pick_device().upper(),
+              f"(CC_TTS_DEVICE={os.environ.get('CC_TTS_DEVICE', 'auto')})")
+    except ImportError:
+        print(ok(False), "torch not importable (run install.sh)")
+
+
+# ---------------------------------------------------------------- main
+def main():
+    args = sys.argv[1:]
+    flags = {a for a in args if a.startswith("--") and "=" not in a}
+    opts = {}
+    pos = []
+    it = iter(args)
+    for a in it:
+        if a in ("--voice", "--speed", "--file", "--session", "--max"):
+            opts[a] = next(it, "")
+        elif a.startswith("--"):
+            continue
+        else:
+            pos.append(a)
+
+    voice = opts.get("--voice") or os.environ.get("CC_TTS_VOICE", "af_heart")
+    speed = float(opts.get("--speed") or os.environ.get("CC_TTS_SPEED", "1.0"))
+    mode = "local" if "--local" in flags else "remote" if "--remote" in flags else \
+        os.environ.get("CC_TTS_OUTPUT", "auto")
+    what = pos[0] if pos else ""
+    if "--cpu" in flags:
+        os.environ["CC_TTS_DEVICE"] = "cpu"
+    elif "--gpu" in flags:
+        os.environ["CC_TTS_DEVICE"] = "cuda"
+
+    if what in ("-h", "help") or "--help" in flags:
+        print(__doc__)
+        return
+    if what == "stop":
+        stop_running()
+        return
+    if what == "doctor":
+        doctor()
+        return
+    if what == "voices":
+        for k, v in VOICES.items():
+            print(f"  {k:<11} {v}")
+        print("\nTry one:  echo 'Hello there' | speak - --voice bm_george")
+        return
+
+    # Child process: actually speak.
+    if "--fg" in flags and "--file" in opts:
+        server = os.environ.get("CC_TTS_SERVER") or None
+        text = Path(opts["--file"]).read_text(encoding="utf-8")
+        if opts["--file"].startswith(str(BASE / "stdin-")):
+            os.unlink(opts["--file"])
+        speak_fg(text, voice, speed, server, False)
+        return
+
+    # Work out what to read.
+    BASE.mkdir(parents=True, exist_ok=True)
+    os.chmod(BASE, 0o700)
+    if what == "-":
+        text, label = sys.stdin.read(), "stdin"
+    elif what == "list":
+        sid = opts.get("--session")
+        mx = opts.get("--max", "")
+        if mx and not mx.isdigit():
+            sys.exit("--max needs a number, e.g. --max 15")
+        cmd_list(session_replies(sid) if sid else recent_replies(100), sid, int(mx) if mx else None)
+        return
+    else:
+        sid = opts.get("--session")
+        if what.isdigit():
+            recs = session_replies(sid) if sid else recent_replies(100)
+            i = int(what)
+            if not 1 <= i <= len(recs):
+                sys.exit(f"No reply #{i}. Run `speak list`.")
+            rec, label = recs[-i], f"reply #{i}"  # 1 = newest
+        elif what == "" and sid:
+            # Exactly this agent. Never fall back to another agent's reply.
+            rec, label = latest_of_session(sid), "latest reply of this agent"
+            if rec is None:
+                sys.exit("No reply from this agent yet. (`/speak list` shows all agents.)")
+        elif what == "":
+            rec, label = latest_here(), "latest reply"
+            if rec is None:
+                sys.exit("No agent reply found for this directory. Try `speak list`.")
+        else:
+            sys.exit(f"Unknown argument {what!r}. Try `speak help`.")
+        label += f" in {short_dir(rec.get('cwd'))}"
+        text = rec.get("text", "")
+        if "--full" in flags:
+            steps = rec.get("steps") or [text]
+            label += f", full turn ({len(steps)} messages)"
+            text = "\n\n".join(steps)
+
+    text = clean(text)
+    if not text:
+        sys.exit("Nothing to read.")
+
+    if "--stdout" in flags:
+        synth_stream(text, voice, speed, sys.stdout.buffer)
+        return
+
+    stop_running(quiet=True)
+    server, dest = choose_output(mode)
+    words = len(text.split())
+
+    if "--fg" in flags:
+        print(f"🔊 {label}, {words} words -> {dest}")
+        speak_fg(text, voice, speed, server, False)
+        return
+
+    # Default: hand off to a background process so the terminal / Claude Code returns immediately.
+    tmp = BASE / f"stdin-{os.getpid()}.txt"
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    env = dict(os.environ)
+    if server:
+        env["CC_TTS_SERVER"] = server
+    with open(LOGFILE, "ab") as log:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--fg", "--file", str(tmp),
+                          "--voice", voice, "--speed", str(speed)],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                         start_new_session=True)
+    print(f"🔊 {label}, {words} words -> {dest}.  `speak stop` to stop.")
+
+
+if __name__ == "__main__":
+    main()

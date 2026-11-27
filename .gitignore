@@ -1,0 +1,15 @@
+# Private development files: notes, experiments, anything not for the repo
+.dev/
+
+# Python
+__pycache__/
+*.pyc
+
+# Written by Claude Code when it loads the plugin
+claude-mod/.claude-plugin/types/
+claude-mod/tsconfig.json
+
+# Editors / OS
+*.swp
+*~
+.DS_Store
