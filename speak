@@ -16,6 +16,7 @@ nothing is copied or saved separately.
   speak voice list   list the installed voices (* = default)
   speak voice set X  make X the default voice (saved in ~/.config/cc-tts/config.json)
   speak output get   show where audio plays by default, and where it would play right now
+                     (plain `speak output` does the same)
   speak output list  list the output modes (* = default)
   speak output set M make M the default: auto, local or remote (saved like the voice)
 

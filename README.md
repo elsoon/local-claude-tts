@@ -33,10 +33,10 @@ Inside any Claude Code session:
 | `/speak stop` | Stop talking |
 | `/speak voice list` | List the installed voices (`*` = your default) |
 | `/speak voice set bm_george` | Make `bm_george` your default voice (saved in `~/.config/cc-tts/config.json`) |
-| `/speak voice get` | Show your default voice (plain `/speak voice` does the same) |
+| `/speak voice get` (or `/speak voice`) | Show your default voice |
 | `/speak --voice bm_george` | Use another voice for this reading only |
 | `/speak --cpu` / `--gpu` | Run the voice model on the CPU / GPU for this reading |
-| `/speak output get` | Show where audio plays by default, and where it would play right now |
+| `/speak output get` (or `/speak output`) | Show where audio plays by default, and where it would play right now |
 | `/speak output set local` | Default output: `auto` (SSH client while the tunnel is up, else this machine; the default), `local` (always this machine) or `remote` (always the SSH client, never this machine). `/speak output list` shows them |
 | `/speak --local` / `--remote` | Play on this machine / on your SSH client for this reading only (see [Over SSH](#over-ssh)) |
 
