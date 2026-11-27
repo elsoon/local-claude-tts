@@ -7,6 +7,15 @@ Read Claude Code replies aloud **on demand**, with a **local** voice. Offline, p
 - **Nothing leaves your machine.** Speech is generated on your own CPU or GPU with the open
   [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model. After a one-time model
   download it runs fully offline, so it's fine for company code and private data.
+
+  | | Disk space | Starts talking after | Needs |
+  |---|---|---|---|
+  | CPU install (default) | ~1.1 GB | ~5 s | any Linux machine |
+  | GPU install (`--gpu`) | ~6 GB | ~5 s | an NVIDIA GPU, ~1 GB of its memory while reading |
+
+  Both keep well ahead of the voice once it's talking; see [Performance](#performance) for details.
+- **Six voices, switch anytime.** US and UK, female and male. `/speak voice list` shows them,
+  `/speak voice set bm_george` changes your default, `--voice` picks one for a single reading.
 - **Doesn't disturb the agent.** `/speak` runs without starting an agent turn, and its output never
   enters the agent's context.
 - **Per agent.** `/speak` reads exactly the agent you typed it in, even when several agents work in
@@ -75,7 +84,7 @@ bash install.sh --gpu    # or: PyTorch with CUDA, ~5.7 GB, for an NVIDIA GPU
 - creates a Python 3.12 environment in `~/.local/share/cc-tts/venv` with Kokoro and the chosen
   PyTorch build (re-running keeps it; `--reinstall` rebuilds it, `--gpu` / no flag switches build)
 - installs the `speak` command into `~/.local/bin`
-- downloads the voice model and six voices once
+- downloads the voice model and six voices once (~0.3 GB, in `~/.cache/huggingface`)
 - installs the `/speak` command as a Claude Code plugin, read directly from the cloned folder
 
 Then restart your Claude Code sessions (`claude --continue` or `claude --resume` keeps the
